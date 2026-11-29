@@ -25,6 +25,11 @@ pub struct Settings {
     pub threshold_percent: u32,
     /// Whether the welcome tour was finished or skipped. While false, the UI shows it.
     pub onboarded: bool,
+    /// Interface language: "" (not chosen yet, the UI picks one from Windows), "en", "tr" or "es".
+    /// Rust needs it too, because the tray menu is built here.
+    pub language: String,
+    /// Look for a new version on GitHub (a little after start, then once a day).
+    pub check_updates: bool,
 }
 
 impl Default for Settings {
@@ -39,6 +44,8 @@ impl Default for Settings {
             interval_minutes: 30,
             threshold_percent: 85,
             onboarded: false,
+            language: String::new(),
+            check_updates: true,
         }
     }
 }
@@ -64,6 +71,9 @@ impl Settings {
         }
         if self.auto_trigger != "threshold" {
             self.auto_trigger = "interval".into();
+        }
+        if !matches!(self.language.as_str(), "" | "en" | "tr" | "es") {
+            self.language = String::new();
         }
         self.interval_minutes = self.interval_minutes.clamp(1, 1440);
         self.threshold_percent = self.threshold_percent.clamp(50, 99);
@@ -154,6 +164,8 @@ pub fn start_auto_cleaner(app: AppHandle) {
                     let _ = app.emit("auto-clean-blocked", name);
                 }
                 None => {
+                    app.state::<crate::history::HistoryState>()
+                        .record_clean(result.freed_mb, result.cleaned, true);
                     let _ = app.emit("auto-cleaned", result);
                 }
             }

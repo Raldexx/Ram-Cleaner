@@ -1,3 +1,7 @@
+import { t, fmt, applyStatic, setLanguage, getLanguage, detectLanguage, onLanguageChange, LANGUAGES } from "./i18n.js";
+import { setupHistory, setHistoryOpen, refreshHistory, rerenderHistory } from "./history.js";
+import { setupUpdates, loadPendingUpdate, rerenderUpdates } from "./updates.js";
+
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
@@ -28,19 +32,22 @@ const APP_NAMES = {
   chrome: "Google Chrome", msedge: "Microsoft Edge", msedgewebview2: "Edge WebView",
   firefox: "Firefox", brave: "Brave", opera: "Opera", vivaldi: "Vivaldi",
   discord: "Discord", spotify: "Spotify", steam: "Steam", steamwebhelper: "Steam Web Helper",
-  code: "Visual Studio Code", devenv: "Visual Studio", explorer: "File Explorer",
-  taskmgr: "Task Manager", teams: "Microsoft Teams", "ms-teams": "Microsoft Teams",
-  slack: "Slack", zoom: "Zoom", notepad: "Notepad", onedrive: "OneDrive",
+  code: "Visual Studio Code", devenv: "Visual Studio",
+  teams: "Microsoft Teams", "ms-teams": "Microsoft Teams",
+  slack: "Slack", zoom: "Zoom", onedrive: "OneDrive",
   outlook: "Outlook", winword: "Word", excel: "Excel", powerpnt: "PowerPoint",
   telegram: "Telegram", whatsapp: "WhatsApp", obs64: "OBS Studio", vlc: "VLC",
-  dwm: "Desktop Window Manager", svchost: "Service Host", cmd: "Command Prompt",
   powershell: "PowerShell", windowsterminal: "Windows Terminal", node: "Node.js",
   "ram-cleaner": "RAM Cleaner", ram_cleaner: "RAM Cleaner",
 };
 
+// Windows' own apps have names that Windows itself translates, so they live in the language files.
+const WINDOWS_APPS = ["explorer", "taskmgr", "notepad", "cmd", "dwm", "svchost"];
+
 function displayName(name) {
   const lower = name.toLowerCase();
   const key = lower.replace(/\.exe$/, "");
+  if (WINDOWS_APPS.includes(key)) return t(`app.${key}`);
   if (APP_NAMES[key]) return APP_NAMES[key];
   const original = originalNames.get(lower) || name;
   const pretty = original
@@ -146,7 +153,7 @@ function saveIcons() {
 }
 
 function formatMem(mb) {
-  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
+  return mb >= 1024 ? `${fmt(mb / 1024, 1)} GB` : `${fmt(mb)} MB`;
 }
 
 // Fuzzy match: returns a score (higher = better) or -1 if no match.
@@ -228,9 +235,9 @@ async function refreshMemory() {
   el.gauge.classList.toggle("danger", pct >= 90);           // red from 90%
   animatePercent(pct);
 
-  el.statUsed.textContent = `${info.used_gb.toFixed(1)} GB`;
-  el.statFree.textContent = `${info.available_gb.toFixed(1)} GB`;
-  el.statTotal.textContent = `${info.total_gb.toFixed(1)} GB`;
+  el.statUsed.textContent = `${fmt(info.used_gb, 1)} GB`;
+  el.statFree.textContent = `${fmt(info.available_gb, 1)} GB`;
+  el.statTotal.textContent = `${fmt(info.total_gb, 1)} GB`;
 }
 
 // =====================================================================
@@ -276,11 +283,12 @@ function createRow() {
       <div class="app-info"><span class="app-name"></span><small class="app-sub"></small></div>
       <div class="app-mem"><span class="mem-val"></span><div class="mem-bar"><i></i></div></div>
       <div class="app-actions">
-        <button type="button" class="btn ghost mini" data-act="clean">Clean</button>
-        <button type="button" class="btn ghost mini" data-act="exclude" title="Add to whitelist">Exclude</button>
+        <button type="button" class="btn ghost mini" data-act="clean" data-i18n="apps.clean"></button>
+        <button type="button" class="btn ghost mini" data-act="exclude" data-i18n="apps.exclude" data-i18n-title="apps.excludeTitle"></button>
       </div>
     </div>
     <div class="app-details"><div class="app-details-inner"></div></div>`;
+  applyStatic(row);
 
   const main = row.querySelector(".app-main");
   const toggle = () => {
@@ -322,20 +330,20 @@ function renderDetails(row) {
 
   const head = document.createElement("div");
   head.className = "pid-head";
-  head.textContent = g.procs.length > 1 ? `${g.procs.length} processes` : "1 process";
+  head.textContent = t("apps.processes", { n: g.procs.length });
   inner.appendChild(head);
 
   for (const p of [...g.procs].sort((a, b) => b.memory_mb - a.memory_mb)) {
     const line = document.createElement("div");
     line.className = "pid-row";
     const pid = document.createElement("span");
-    pid.textContent = `PID ${p.pid}`;
+    pid.textContent = t("apps.pid", { pid: p.pid });
     const mem = document.createElement("span");
     mem.textContent = formatMem(p.memory_mb);
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "btn ghost mini";
-    btn.textContent = "Clean";
+    btn.textContent = t("apps.clean");
     btn.addEventListener("click", () => cleanPid(p, g, btn));
     line.append(pid, mem, btn);
     inner.appendChild(line);
@@ -347,7 +355,7 @@ function updateRow(row, g, maxMb) {
   row.dataset.key = g.key;
   paintAvatar(row.querySelector(".avatar"), g.key);
   row.querySelector(".app-name").textContent = g.name;
-  row.querySelector(".app-sub").textContent = g.procs.length > 1 ? `${g.procs.length} processes` : "";
+  row.querySelector(".app-sub").textContent = g.procs.length > 1 ? t("apps.processes", { n: g.procs.length }) : "";
   row.querySelector(".mem-val").textContent = formatMem(g.mb);
   row.querySelector(".mem-bar i").style.width = `${Math.max(2, (g.mb / maxMb) * 100)}%`;
   applyOpenState(row);
@@ -396,7 +404,7 @@ async function cleanGroup(g, btn) {
   for (const p of g.procs) {
     if (await invoke("clean_single", { pid: p.pid })) ok++;
   }
-  setResult(`${g.name}: ${ok} of ${g.procs.length} ${g.procs.length === 1 ? "process" : "processes"} cleaned`);
+  setResult(t("apps.groupCleaned", { name: g.name, ok, n: g.procs.length }));
   await refreshAll();
   btn.disabled = false;
 }
@@ -404,7 +412,7 @@ async function cleanGroup(g, btn) {
 async function cleanPid(p, g, btn) {
   btn.disabled = true;
   const ok = await invoke("clean_single", { pid: p.pid });
-  setResult(ok ? `${g.name} (PID ${p.pid}) cleaned` : `${g.name} (PID ${p.pid}) could not be accessed`);
+  setResult(t(ok ? "apps.pidCleaned" : "apps.pidFailed", { name: g.name, pid: p.pid }));
   await refreshAll();
   btn.disabled = false;
 }
@@ -435,9 +443,9 @@ function setupSorting() {
 // =====================================================================
 
 function formatResult(r) {
-  const parts = [`Freed about ${Math.round(r.freed_mb)} MB`, `${r.cleaned} processes cleaned`];
-  if (r.skipped) parts.push(`${r.skipped} skipped`);
-  if (r.failed) parts.push(`${r.failed} inaccessible`);
+  const parts = [t("clean.freed", { mb: fmt(r.freed_mb) }), t("clean.cleaned", { n: r.cleaned })];
+  if (r.skipped) parts.push(t("clean.skipped", { n: r.skipped }));
+  if (r.failed) parts.push(t("clean.inaccessible", { n: r.failed }));
   return parts.join(" \u00b7 ");
 }
 
@@ -447,7 +455,7 @@ async function refreshAll() {
 
 async function cleanAll() {
   el.cleanBtn.disabled = true;
-  el.cleanBtn.textContent = "Cleaning...";
+  el.cleanBtn.textContent = t("btn.cleaning");
 
   try {
     let result = await invoke("clean_all");
@@ -455,14 +463,9 @@ async function cleanAll() {
     // Rust says "a critical app is running": ask first, then retry with force
     if (result.blocked_by) {
       const name = displayName(result.blocked_by);
-      const ok = await confirmDialog(
-        "Critical app is running",
-        `${name} is on your critical list. Cleaning makes other apps reload memory and can cause a short stutter.`,
-        "Clean anyway",
-        "Cancel"
-      );
+      const ok = await confirmDialog(t("guard.title"), t("guard.body", { name }), t("guard.confirm"), t("btn.cancel"));
       if (!ok) {
-        setResult(`Cleaning cancelled: ${name} is running`);
+        setResult(t("clean.cancelled", { name }));
         return;
       }
       result = await invoke("clean_all", { force: true });
@@ -473,7 +476,7 @@ async function cleanAll() {
     await refreshAll();
   } finally {
     el.cleanBtn.disabled = false;
-    el.cleanBtn.textContent = "Clean now";
+    el.cleanBtn.textContent = t("btn.clean");
   }
 }
 
@@ -481,16 +484,8 @@ async function cleanAll() {
 // Settings: load / save / render
 // =====================================================================
 
-const LIST_HINTS = {
-  whitelist: "Apps on this list are never cleaned.",
-  blacklist: "When Clean mode is set to Blacklist only, just these apps are cleaned.",
-  guard_list: "While any of these apps is running, cleaning pauses until you confirm.",
-};
-const LIST_LABELS = { whitelist: "the whitelist", blacklist: "the blacklist", guard_list: "the critical list" };
-const MODE_HINTS = {
-  all: "Cleans every app except the ones on your whitelist.",
-  blacklist_only: "Cleans only the apps on your blacklist.",
-};
+// list name in settings -> the word used in the language files (prot.hint.guard, prot.added.guard...)
+const LIST_KEYS = { whitelist: "whitelist", blacklist: "blacklist", guard_list: "guard" };
 
 async function loadSettings() {
   settings = await invoke("get_settings");
@@ -508,7 +503,7 @@ async function addToList(listName, rawName) {
   const name = rawName.trim().toLowerCase();
   if (!name || settings[listName].includes(name)) return;
   settings[listName].push(name);
-  setResult(`${displayName(name)} added to ${LIST_LABELS[listName]}`);
+  setResult(t(`prot.added.${LIST_KEYS[listName]}`, { name: displayName(name) }));
   await persistSettings();
 }
 
@@ -524,7 +519,10 @@ function renderSettings() {
   el.thresholdRow.hidden = settings.auto_trigger !== "threshold";
 
   for (const r of document.querySelectorAll('input[name="clean-mode"]')) r.checked = r.value === settings.mode;
-  el.modeHint.textContent = MODE_HINTS[settings.mode];
+  el.modeHint.textContent = t(settings.mode === "blacklist_only" ? "prot.modeHint.blacklist" : "prot.modeHint.all");
+
+  el.checkUpdates.checked = settings.check_updates;
+  el.languageSelect.value = settings.language || getLanguage();
 
   renderListPanel(false);
 }
@@ -534,11 +532,11 @@ let lastRendered = { tab: null, items: [] };
 function renderListPanel(tabChanged) {
   const items = settings[activeTab];
 
-  for (const t of document.querySelectorAll(".tab")) {
+  for (const t of document.querySelectorAll("#list-tabs .tab")) {
     t.classList.toggle("active", t.dataset.list === activeTab);
     t.querySelector(".tab-count").textContent = settings[t.dataset.list].length;
   }
-  el.listHint.textContent = LIST_HINTS[activeTab];
+  el.listHint.textContent = t(`prot.hint.${LIST_KEYS[activeTab]}`);
 
   // Only items that are NEW since the last render get the pop-in animation
   const previous = lastRendered.tab === activeTab ? new Set(lastRendered.items) : null;
@@ -552,7 +550,7 @@ function renderListPanel(tabChanged) {
   if (items.length === 0) {
     const empty = document.createElement("div");
     empty.className = "list-empty";
-    empty.textContent = "No apps in this list yet.";
+    empty.textContent = t("prot.empty");
     el.listItems.appendChild(empty);
   }
 
@@ -580,8 +578,8 @@ function renderListPanel(tabChanged) {
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "x-btn";
-    remove.title = "Remove";
-    remove.setAttribute("aria-label", `Remove ${title.textContent}`);
+    remove.title = t("prot.remove");
+    remove.setAttribute("aria-label", t("prot.removeAria", { name: title.textContent }));
     remove.textContent = "\u00d7";
     remove.addEventListener("click", async () => {
       settings[activeTab] = settings[activeTab].filter((n) => n !== name);
@@ -730,7 +728,7 @@ function setupListEditor() {
     if (key) chooseApp(key);
   });
 
-  for (const tab of document.querySelectorAll(".tab")) {
+  for (const tab of document.querySelectorAll("#list-tabs .tab")) {
     tab.addEventListener("click", () => {
       if (activeTab === tab.dataset.list) return;
       activeTab = tab.dataset.list;
@@ -742,6 +740,15 @@ function setupListEditor() {
 }
 
 function setupSettingsUi() {
+  el.checkUpdates.addEventListener("change", () => {
+    settings.check_updates = el.checkUpdates.checked;
+    persistSettings();
+  });
+  el.languageSelect.addEventListener("change", () => {
+    settings.language = el.languageSelect.value;
+    setLanguage(settings.language);
+    persistSettings(); // Rust also needs it, for the tray menu
+  });
   el.autoEnabled.addEventListener("change", () => {
     settings.auto_enabled = el.autoEnabled.checked;
     persistSettings();
@@ -775,12 +782,15 @@ function setupSettingsUi() {
 
 const THEMES = ["auto", "light", "dark"];
 
+let currentTheme = "auto";
+
 function applyTheme(mode) {
+  currentTheme = mode;
   const root = document.documentElement;
   if (mode === "auto") delete root.dataset.theme;
   else root.dataset.theme = mode;
   el.themeBtn.dataset.mode = mode;
-  el.themeBtn.title = `Theme: ${mode[0].toUpperCase()}${mode.slice(1)}`;
+  el.themeBtn.title = t("theme.title", { mode: t(`theme.${mode}`) });
 }
 
 function setupTheme() {
@@ -829,7 +839,7 @@ function setupDialog() {
   });
 }
 
-function ask({ title, step = "", body, primary = "OK", secondary = null }) {
+function ask({ title, step = "", body, primary = t("btn.ok"), secondary = null, busy = false }) {
   dialogTitle.textContent = title;
   dialogStep.textContent = step;
   dialogStep.hidden = !step;
@@ -847,6 +857,8 @@ function ask({ title, step = "", body, primary = "OK", secondary = null }) {
   dialogPrimary.textContent = primary;
   dialogSecondary.textContent = secondary ?? "";
   dialogSecondary.hidden = !secondary;
+  dialogPrimary.disabled = busy; // "busy" = something is running (the update download)
+  dialogSecondary.disabled = busy;
 
   if (!dialogEl.open) dialogEl.showModal();
   dialogPrimary.focus();
@@ -860,7 +872,7 @@ function closeDialog() {
   dialogEl.close();
 }
 
-async function confirmDialog(title, message, primary = "OK", secondary = "Cancel") {
+async function confirmDialog(title, message, primary = t("btn.ok"), secondary = t("btn.cancel")) {
   const result = await ask({ title, body: message, primary, secondary });
   closeDialog();
   return result === "primary";
@@ -920,38 +932,25 @@ async function runOnboarding() {
 
   const steps = [
     {
-      title: "Welcome to RAM Cleaner",
-      build: () =>
-        infoBody(
-          "RAM Cleaner trims the memory that background apps are holding on to, so more RAM is free when you need it.",
-          "This 30-second tour sets up the basics."
-        ),
+      title: t("tour.1.title"),
+      build: () => infoBody(t("tour.1.p1"), t("tour.1.p2")),
     },
     {
-      title: "What to expect",
-      build: () =>
-        infoBody(
-          "Windows gives memory back to apps when they ask for it, so freed RAM can slowly creep back as apps wake up.",
-          "Cleaning helps most right before something heavy: a game, a build, a render. It won't speed up a PC that is already idle."
-        ),
+      title: t("tour.2.title"),
+      build: () => infoBody(t("tour.2.p1"), t("tour.2.p2")),
     },
     {
-      title: "Protect your apps",
-      build: () =>
-        infoBody(
-          "Add apps to the whitelist and they are never touched.",
-          "Add games or editors to the critical list and cleaning pauses while they are running.",
-          "Both live in the Protection card, and the search box suggests apps as you type."
-        ),
+      title: t("tour.3.title"),
+      build: () => infoBody(t("tour.3.p1"), t("tour.3.p2"), t("tour.3.p3")),
     },
     {
-      title: "Auto clean and startup",
+      title: t("tour.4.title"),
       build: () => {
         const box = document.createElement("div");
         box.append(
-          radioOption("tour-auto", "off", "Don't clean automatically", choice.auto === "off", (v) => (choice.auto = v)),
-          radioOption("tour-auto", "interval", "Clean every 30 minutes", choice.auto === "interval", (v) => (choice.auto = v)),
-          radioOption("tour-auto", "threshold", "Clean when RAM goes above 85%", choice.auto === "threshold", (v) => (choice.auto = v))
+          radioOption("tour-auto", "off", t("tour.4.off"), choice.auto === "off", (v) => (choice.auto = v)),
+          radioOption("tour-auto", "interval", t("tour.4.interval"), choice.auto === "interval", (v) => (choice.auto = v)),
+          radioOption("tour-auto", "threshold", t("tour.4.threshold"), choice.auto === "threshold", (v) => (choice.auto = v))
         );
         const startup = document.createElement("label");
         startup.className = "option";
@@ -959,13 +958,12 @@ async function runOnboarding() {
         cb.type = "checkbox";
         cb.checked = choice.autostart;
         cb.addEventListener("change", () => (choice.autostart = cb.checked));
-        startup.append(cb, document.createTextNode("Start RAM Cleaner with Windows"));
+        startup.append(cb, document.createTextNode(t("tour.4.startup")));
         box.appendChild(startup);
 
         const note = document.createElement("p");
         note.className = "note";
-        note.textContent =
-          "Closing the window keeps RAM Cleaner running in the system tray. Use the tray icon, then Quit, to exit.";
+        note.textContent = t("tour.4.note");
         box.appendChild(note);
         return box;
       },
@@ -978,10 +976,10 @@ async function runOnboarding() {
     const isLast = i === steps.length - 1;
     const result = await ask({
       title: step.title,
-      step: `Step ${i + 1} of ${steps.length}`,
+      step: t("tour.step", { i: i + 1, n: steps.length }),
       body: step.build(),
-      primary: isLast ? "Finish" : "Next",
-      secondary: i === 0 ? "Skip" : "Back",
+      primary: isLast ? t("btn.finish") : t("btn.next"),
+      secondary: i === 0 ? t("btn.skip") : t("btn.back"),
     });
 
     if (result === "primary" && !isLast) {
@@ -1015,6 +1013,7 @@ function startPolling() {
     setInterval(refreshMemory, 3000),
     setInterval(refreshProcesses, 5000), // the process list is the heavy one
     setInterval(applyAccent, 15000),
+    setInterval(refreshHistory, 10000), // does nothing unless the History page is open
   ];
 }
 
@@ -1033,6 +1032,29 @@ function setActive(next) {
     applyAccent();
     startPolling();
     drainIcons();
+    refreshHistory();
+    loadPendingUpdate();
+  }
+}
+
+// =====================================================================
+// Dashboard / History switch
+// =====================================================================
+
+function showView(name) {
+  for (const b of document.querySelectorAll("#view-nav .tab")) {
+    const on = b.dataset.view === name;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-selected", String(on));
+  }
+  $("#view-dashboard").hidden = name !== "dashboard";
+  $("#view-history").hidden = name !== "history";
+  setHistoryOpen(name === "history");
+}
+
+function setupNav() {
+  for (const b of document.querySelectorAll("#view-nav .tab")) {
+    b.addEventListener("click", () => showView(b.dataset.view));
   }
 }
 
@@ -1072,19 +1094,48 @@ window.addEventListener("DOMContentLoaded", () => {
     autostart: $("#autostart-enabled"),
     tourBtn: $("#tour-btn"),
     themeBtn: $("#theme-btn"),
+    checkUpdates: $("#check-updates"),
+    languageSelect: $("#language-select"),
   };
+
+  for (const l of LANGUAGES) {
+    const option = document.createElement("option");
+    option.value = l.code;
+    option.textContent = l.name;
+    el.languageSelect.appendChild(option);
+  }
 
   setupTheme();
   setupDialog();
   setupSorting();
   setupSettingsUi();
+  setupHistory({ confirm: confirmDialog });
+  setupUpdates({ ask, closeDialog });
+  setupNav();
+
+  // New language chosen: redraw everything that was built from text in JavaScript
+  onLanguageChange(() => {
+    applyTheme(currentTheme);
+    refreshMemory(); // numbers use the new language's decimal style
+    renderProcesses();
+    if (settings) renderSettings();
+    rerenderHistory();
+    rerenderUpdates();
+    el.result.textContent = "";
+  });
 
   el.cleanBtn.addEventListener("click", cleanAll);
   el.refreshBtn.addEventListener("click", refreshAll);
   el.filter.addEventListener("input", renderProcesses);
 
   // Load settings first, then decide whether this is a first run
-  loadSettings().then(() => {
+  loadSettings().then(async () => {
+    // very first run: pick the language from Windows. After that the saved choice always wins.
+    if (!settings.language) {
+      settings.language = detectLanguage();
+      await persistSettings();
+    }
+    setLanguage(settings.language);
     if (!settings.onboarded) runOnboarding();
   });
 
@@ -1097,14 +1148,14 @@ window.addEventListener("DOMContentLoaded", () => {
 
   // Rust's background thread (auto clean) sends events; we show them here
   listen("auto-cleaned", (e) => {
-    setResult("Auto clean: " + formatResult(e.payload));
+    setResult(t("clean.autoPrefix", { result: formatResult(e.payload) }));
     if (active) {
       pulseGauge();
       refreshAll();
     }
   });
   listen("auto-clean-blocked", (e) => {
-    setResult(`Auto clean skipped: ${displayName(e.payload)} is running`);
+    setResult(t("clean.autoBlocked", { name: displayName(e.payload) }));
   });
 
   // Poll only while the window is on screen. In the tray there are no timers,

@@ -1,10 +1,15 @@
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{Emitter, Manager};
+use tauri_plugin_updater::UpdaterExt;
 
+mod history;
 mod icons;
 mod smart;
+use history::{HistoryState, HistoryView};
 use smart::{AppState, Settings};
 
 use windows::core::w;
@@ -21,6 +26,45 @@ use windows::Win32::System::Threading::{
 /// True while the main window is on screen (not hidden to the tray, not minimized).
 /// The UI stops polling and animating while this is false.
 static WINDOW_VISIBLE: AtomicBool = AtomicBool::new(true);
+
+/// True when the updater plugin started fine (it needs a valid entry in tauri.conf.json).
+static UPDATER_READY: AtomicBool = AtomicBool::new(false);
+
+/// A new version found by the background check. The UI asks for it when the window opens,
+/// because the check can finish while the window is hidden in the tray.
+static PENDING_UPDATE: Mutex<Option<UpdateInfo>> = Mutex::new(None);
+
+/// How often the background thread samples RAM, and how many samples pass between disk saves.
+const SAMPLE_EVERY: Duration = Duration::from_secs(10);
+const SAVE_EVERY_SAMPLES: u32 = 30; // 30 x 10 s = every 5 minutes
+
+#[derive(Serialize, Clone)]
+pub struct UpdateInfo {
+    version: String,
+    notes: Option<String>,
+}
+
+/// Handles to the two tray menu entries, so their text can change when the language changes.
+struct TrayMenu {
+    show: tauri::menu::MenuItem<tauri::Wry>,
+    quit: tauri::menu::MenuItem<tauri::Wry>,
+}
+
+fn tray_texts(lang: &str) -> (&'static str, &'static str) {
+    match lang {
+        "tr" => ("Göster", "Çıkış"),
+        "es" => ("Mostrar", "Salir"),
+        _ => ("Show", "Quit"),
+    }
+}
+
+fn apply_tray_language(app: &tauri::AppHandle, lang: &str) {
+    if let Some(menu) = app.try_state::<TrayMenu>() {
+        let (show, quit) = tray_texts(lang);
+        let _ = menu.show.set_text(show);
+        let _ = menu.quit.set_text(quit);
+    }
+}
 
 #[derive(Serialize, Clone)]
 pub struct MemoryInfo {
@@ -254,7 +298,13 @@ fn get_processes() -> Vec<ProcessInfo> {
 #[tauri::command(async)]
 fn clean_all(force: Option<bool>, app: tauri::AppHandle) -> CleanResult {
     let settings = app.state::<AppState>().settings.lock().unwrap().clone();
-    clean_all_processes(&settings, force.unwrap_or(false))
+    let result = clean_all_processes(&settings, force.unwrap_or(false));
+    // a refused clean (critical app running) did nothing, so it is not history
+    if result.blocked_by.is_none() {
+        app.state::<HistoryState>()
+            .record_clean(result.freed_mb, result.cleaned, false);
+    }
+    result
 }
 
 #[tauri::command(async)]
@@ -268,11 +318,120 @@ fn get_settings(state: tauri::State<AppState>) -> Settings {
 }
 
 #[tauri::command]
-fn save_settings(mut settings: Settings, state: tauri::State<AppState>) -> Settings {
+fn save_settings(mut settings: Settings, state: tauri::State<AppState>, app: tauri::AppHandle) -> Settings {
     settings.sanitize();
     *state.settings.lock().unwrap() = settings.clone();
     state.save();
+    apply_tray_language(&app, &settings.language);
     settings
+}
+
+// ---------------- RAM history ----------------
+
+#[tauri::command]
+fn get_history(range_secs: u64, max_points: usize, state: tauri::State<HistoryState>) -> HistoryView {
+    state.view(range_secs, max_points)
+}
+
+#[tauri::command]
+fn clear_history(state: tauri::State<HistoryState>) {
+    state.clear();
+}
+
+/// Background thread: writes down RAM usage every 10 seconds.
+/// One tiny Win32 call per tick, so it costs next to nothing even while the window is hidden.
+fn start_history_sampler(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        let mut ticks: u32 = 0;
+        loop {
+            let info = read_memory_info();
+            let state = app.state::<HistoryState>();
+            state.push_sample(history::sample_now(info.percent_used, info.used_gb));
+
+            ticks += 1;
+            if ticks % SAVE_EVERY_SAMPLES == 0 {
+                state.save();
+            }
+            std::thread::sleep(SAMPLE_EVERY);
+        }
+    });
+}
+
+// ---------------- Updates ----------------
+
+#[tauri::command]
+fn get_app_version(app: tauri::AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+async fn find_update(app: &tauri::AppHandle) -> Result<Option<tauri_plugin_updater::Update>, String> {
+    if !UPDATER_READY.load(Ordering::Relaxed) {
+        return Err("updater is not configured".into());
+    }
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    updater.check().await.map_err(|e| e.to_string())
+}
+
+fn to_info(update: &tauri_plugin_updater::Update) -> UpdateInfo {
+    UpdateInfo {
+        version: update.version.clone(),
+        notes: update.body.clone(),
+    }
+}
+
+/// "Check now" button. Ok(None) means: you already have the newest version.
+#[tauri::command]
+async fn check_for_update(app: tauri::AppHandle) -> Result<Option<UpdateInfo>, String> {
+    let info = find_update(&app).await?.map(|u| to_info(&u));
+    *PENDING_UPDATE.lock().unwrap() = info.clone();
+    Ok(info)
+}
+
+/// Whatever the background check found (if anything).
+#[tauri::command]
+fn get_pending_update() -> Option<UpdateInfo> {
+    PENDING_UPDATE.lock().unwrap().clone()
+}
+
+/// Downloads the new installer (checking its signature) and runs it.
+/// On Windows the app closes by itself when the installer starts.
+#[tauri::command]
+async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
+    let Some(update) = find_update(&app).await? else {
+        return Ok(());
+    };
+    let progress_app = app.clone();
+    let mut downloaded: u64 = 0;
+    update
+        .download_and_install(
+            move |chunk, total| {
+                downloaded += chunk as u64;
+                let _ = progress_app.emit("update-progress", (downloaded, total));
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Background thread: a short while after start, then once a day, look for a new version.
+fn start_update_checker(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(20));
+        loop {
+            let enabled = app.state::<AppState>().settings.lock().unwrap().check_updates;
+            if enabled {
+                if let Ok(found) = tauri::async_runtime::block_on(find_update(&app)) {
+                    let info = found.map(|u| to_info(&u));
+                    *PENDING_UPDATE.lock().unwrap() = info.clone();
+                    if let Some(info) = info {
+                        let _ = app.emit("update-available", info);
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_secs(24 * 3600));
+        }
+    });
 }
 
 /// Windows accent color as "#rrggbb", or None when it can't be read (the UI keeps its default blue).
@@ -327,6 +486,15 @@ pub fn run() {
             // Settings live in %APPDATA%\<identifier>\settings.json
             let config_dir = app.path().app_config_dir()?;
             app.manage(AppState::load(config_dir.join("settings.json")));
+            app.manage(HistoryState::load(config_dir.join("history.json")));
+
+            // The updater is added here, not in the builder chain, so a missing or broken
+            // entry in tauri.conf.json turns off updates only and the app still starts.
+            let updater_ok = app
+                .handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())
+                .is_ok();
+            UPDATER_READY.store(updater_ok, Ordering::Relaxed);
 
             // Only on the very first run, start with Windows by default.
             // After onboarding the user's own choice is never overridden.
@@ -335,6 +503,8 @@ pub fn run() {
                 let _ = app.autolaunch().enable();
             }
             smart::start_auto_cleaner(app.handle().clone());
+            start_history_sampler(app.handle().clone());
+            start_update_checker(app.handle().clone());
 
             // The window is created hidden (see tauri.conf.json) so a login start
             // doesn't flash a window on screen. Show it unless we were asked to stay quiet.
@@ -345,9 +515,15 @@ pub fn run() {
                 let _ = window.show();
             }
 
-            let show_item = MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let language = app.state::<AppState>().settings.lock().unwrap().language.clone();
+            let (show_text, quit_text) = tray_texts(&language);
+            let show_item = MenuItem::with_id(app, "show", show_text, true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", quit_text, true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+            app.manage(TrayMenu {
+                show: show_item.clone(),
+                quit: quit_item.clone(),
+            });
 
             let _tray = TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
@@ -366,7 +542,10 @@ pub fn run() {
                 })
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => show_main_window(app),
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        app.state::<HistoryState>().save();
+                        app.exit(0);
+                    }
                     _ => {}
                 })
                 .build(app)?;
@@ -398,6 +577,12 @@ pub fn run() {
             get_autostart,
             set_autostart,
             is_window_visible,
+            get_history,
+            clear_history,
+            get_app_version,
+            check_for_update,
+            get_pending_update,
+            install_update,
             icons::get_app_icon
         ])
         .run(tauri::generate_context!())

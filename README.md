@@ -71,8 +71,19 @@ installer downloads it if it is missing.
 - Optional start with Windows, minimized straight to the tray.
 - While the window is hidden, the interface stops all timers and animations.
 
+**See how your RAM behaved**
+
+- A **History** page shows RAM usage as a line chart for the last hour, 24 hours or 7 days. Hover to see
+  the exact value, and green markers show when a clean happened.
+- A heatmap of average usage by day and hour shows when your RAM is busiest.
+- A list of recent cleans (manual or automatic) with how much each one freed.
+- The history is stored only on your PC, for 7 days.
+
 **Looks at home on Windows**
 
+- Available in English, Spanish and Turkish. The first launch follows your Windows language, and you can
+  change it any time in **General**. The tray menu and the installer follow it too.
+- Updates: the app checks GitHub once a day and offers to install a new version (can be turned off).
 - Follows the Windows accent color.
 - Light and dark themes: Auto (follows Windows), Light or Dark from the button in the top bar.
 - First-run welcome tour that sets up auto clean and startup.
@@ -88,6 +99,9 @@ flowchart LR
     Auto["Auto-clean thread<br/>smart.rs"] --> Win
     Auto -- "events" --> UI
     Cmd --> Cfg[("settings.json")]
+    Rec["Sampler thread<br/>every 10 s"] --> Hist[("history.json")]
+    Cmd --> Hist
+    Cmd -- "updater plugin" --> GH["GitHub Releases"]
 ```
 
 A clean runs these steps:
@@ -125,11 +139,14 @@ Everything lives in the interface and is saved automatically.
 | Whitelist, blacklist, critical apps | Any apps, picked from running apps or typed in | Empty |
 | Start with Windows | On / Off | On, and the welcome tour lets you change it |
 | Theme | Auto / Light / Dark | Auto |
+| Language | English / Español / Türkçe | Your Windows language |
+| Check for updates automatically | On / Off | On |
 
 When RAM is the trigger, there is a 60 second cooldown between cleans so it never loops.
 
-Settings are stored in `%APPDATA%\com.muham.ram-cleaner\settings.json`. Delete that file to reset
-everything, and the welcome tour shows again.
+Settings are stored in `%APPDATA%\com.muham.ram-cleaner\settings.json`, and the RAM history in
+`history.json` next to it. Delete `settings.json` to reset everything (the welcome tour shows again), or
+use **Clear history** on the History page.
 
 ---
 
@@ -159,6 +176,26 @@ npm run tauri build    # production build and installer
 - Keep the project folder **outside OneDrive** or any other synced folder. Synced folders break Cargo's
   path cache.
 
+### Releasing a new version (updates)
+
+The app updates itself from GitHub Releases. Every update is signed, and the app refuses anything that
+was not signed with your key. One-time setup:
+
+1. Make a signing key (it is not the same thing as Windows code signing, and it is free):
+   `npm run tauri signer generate -- -w $HOME/.tauri/ram-cleaner.key`
+2. Copy the **public** key it prints into `src-tauri/tauri.conf.json`, in `plugins.updater.pubkey`.
+3. In the GitHub repo, open *Settings, Secrets and variables, Actions* and add two secrets:
+   `TAURI_SIGNING_PRIVATE_KEY` (the content of the `.key` file) and
+   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (the password you chose).
+4. **Never lose or share the private key.** If it is lost, installed apps can no longer update.
+
+For every release: raise the version number in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and
+`package.json`, then push a tag such as `v0.2.1`. The workflow builds, signs and publishes the installer
+together with `latest.json`, which is the file the app looks at.
+
+Local `npm run tauri build` also needs the two secrets, as environment variables
+(`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`).
+
 ### Project layout
 
 ```
@@ -166,11 +203,16 @@ ram-cleaner/
 ├── src/                     Interface (no framework, no build step)
 │   ├── index.html
 │   ├── main.js              UI logic, talks to Rust through invoke()
+│   ├── history.js           History page: line chart, heatmap, clean list
+│   ├── updates.js           Check for updates, banner, install dialog
+│   ├── i18n.js              Language engine: t(), number formats
+│   ├── locales/             en.js, es.js, tr.js (one file per language)
 │   └── styles.css           Themes, layout and animations
 └── src-tauri/
     ├── src/
-    │   ├── lib.rs           Commands, memory and process reading, tray, window events
+    │   ├── lib.rs           Commands, memory and process reading, tray, window events, updates
     │   ├── smart.rs         Settings, whitelist/blacklist rules, auto-clean thread
+    │   ├── history.rs       RAM history: sampling, squeezing old data, saving (has unit tests)
     │   └── icons.rs         Extracts app icons from running processes
     ├── app.manifest         Requests administrator rights
     ├── build.rs             Embeds the manifest
@@ -197,22 +239,27 @@ Add the game to the **critical apps** list. Cleaning then pauses while it runs a
 anything. Cleaning other apps makes them reload memory, which can cause a brief stutter.
 
 **Does it send any data anywhere?**
-No. The app makes no network requests and has no telemetry.
+No telemetry and nothing about you leaves your PC. The only network request is the update check: once a
+day the app asks GitHub for the file `latest.json`. You can turn it off in **General**. The RAM history
+stays on your PC.
+
+**How do I add another language?**
+Copy `src/locales/en.js` to a new file (for example `de.js`), translate the values, then add the language
+to `src/i18n.js` (two lines) and to the `languages` list in `tauri.conf.json` for the installer. The
+tray menu words are in `tray_texts` in `src-tauri/src/lib.rs`.
 
 **How do I uninstall it?**
 Turn off **Start with Windows** in the app first, then remove it from Windows Settings under Apps.
 
 **It uses CPU in the tray.**
-It should not. While the window is hidden, only a small Rust thread wakes every few seconds to check the
-auto-clean rules. If you see something different, please open an issue with the process name from Task
+It should not. While the window is hidden, only two small Rust threads run: one wakes every few seconds
+to check the auto-clean rules, and one writes down RAM usage every 10 seconds for the History page. If you see something different, please open an issue with the process name from Task
 Manager.
 
 ---
 
 ## Ideas for later
 
-- Language options for the interface
-- In-app updates
 - Code signing, to remove the SmartScreen warning
 
 ---

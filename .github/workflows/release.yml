@@ -38,6 +38,10 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+          # Signs the update so installed apps trust it (see "Releasing a new version" in the README)
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "RAM Cleaner ${{ github.ref_name }}"
@@ -47,5 +51,7 @@ jobs:
             The installer is not code signed, so Windows SmartScreen may show an
             "unknown publisher" warning: click **More info**, then **Run anyway**.
             The app asks for administrator rights because cleaning other processes needs them.
+
+          includeUpdaterJson: true
           releaseDraft: false
           prerelease: false
