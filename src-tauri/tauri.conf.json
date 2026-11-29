@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "RAM Cleaner",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "identifier": "com.muham.ram-cleaner",
   "build": {
     "frontendDist": "../src"
@@ -16,7 +16,9 @@
         "minWidth": 820,
         "minHeight": 640,
         "center": true,
-        "visible": false
+        "create": false,
+        "visible": false,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter --in-process-gpu --renderer-process-limit=1 --disable-background-networking --disable-component-update --js-flags=\"--max-old-space-size=32 --lite-mode\""
       }
     ],
     "security": {

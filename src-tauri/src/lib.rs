@@ -18,9 +18,13 @@ use windows::Win32::System::ProcessStatus::{
     EmptyWorkingSet, EnumProcesses, GetModuleBaseNameA, GetPerformanceInfo, GetProcessMemoryInfo,
     PERFORMANCE_INFORMATION, PROCESS_MEMORY_COUNTERS,
 };
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA, PROCESS_VM_READ,
+    GetCurrentProcessId, OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA,
+    PROCESS_VM_READ,
 };
 
 /// True while the main window is on screen (not hidden to the tray, not minimized).
@@ -177,11 +181,55 @@ fn read_process_list() -> Vec<ProcessInfo> {
     result
 }
 
+/// Trims this app AND every process it started. The WebView2 (Edge) engine that draws our
+/// window runs as several child processes (msedgewebview2.exe), and that is where most of
+/// the app's RAM sits, so trimming only our own process is not enough.
 fn clean_own_memory() {
+    let me = unsafe { GetCurrentProcessId() };
+
+    // (process id, parent process id) of everything running right now
+    let mut all: Vec<(u32, u32)> = Vec::new();
     unsafe {
-        let handle = GetCurrentProcess();
-        let _ = EmptyWorkingSet(handle);
+        if let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
+            let mut entry = PROCESSENTRY32W::default();
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            if Process32FirstW(snapshot, &mut entry).is_ok() {
+                loop {
+                    all.push((entry.th32ProcessID, entry.th32ParentProcessID));
+                    if Process32NextW(snapshot, &mut entry).is_err() {
+                        break;
+                    }
+                }
+            }
+            let _ = CloseHandle(snapshot);
+        }
     }
+
+    // us, then our children, then their children...
+    let mut family = vec![me];
+    let mut i = 0;
+    while i < family.len() {
+        let parent = family[i];
+        for &(pid, parent_pid) in &all {
+            if parent_pid == parent && !family.contains(&pid) {
+                family.push(pid);
+            }
+        }
+        i += 1;
+    }
+
+    for pid in family {
+        clean_process(pid);
+    }
+}
+
+/// Background thread: keeps our own memory (and the WebView2 processes') small,
+/// because Edge grows its memory back by itself a little at a time.
+fn start_self_trimmer() {
+    std::thread::spawn(|| loop {
+        std::thread::sleep(Duration::from_secs(20));
+        clean_own_memory();
+    });
 }
 
 fn clean_process(pid: u32) -> bool {
@@ -274,13 +322,33 @@ fn publish_visibility(app: &tauri::AppHandle, visible: bool) {
     }
 }
 
+/// Brings the window back. If it was destroyed (closed or minimized), builds it again
+/// from the entry in tauri.conf.json, so it gets the same size and the same low-RAM
+/// WebView2 settings.
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
-        publish_visibility(app, true);
+        return;
     }
+    let app = app.clone();
+    // Built on its own thread: creating a WebView2 on the UI thread would wait for the
+    // UI thread itself and freeze.
+    std::thread::spawn(move || {
+        let Some(config) = app.config().app.windows.first().cloned() else {
+            return;
+        };
+        WINDOW_VISIBLE.store(true, Ordering::Relaxed);
+        let built = tauri::WebviewWindowBuilder::from_config(&app, &config)
+            .and_then(|builder| builder.visible(true).build());
+        match built {
+            Ok(window) => {
+                let _ = window.set_focus();
+            }
+            Err(_) => WINDOW_VISIBLE.store(false, Ordering::Relaxed),
+        }
+    });
 }
 
 #[tauri::command]
@@ -504,15 +572,16 @@ pub fn run() {
             }
             smart::start_auto_cleaner(app.handle().clone());
             start_history_sampler(app.handle().clone());
+            start_self_trimmer();
             start_update_checker(app.handle().clone());
 
-            // The window is created hidden (see tauri.conf.json) so a login start
-            // doesn't flash a window on screen. Show it unless we were asked to stay quiet.
+            // No window exists at startup ("create": false in tauri.conf.json).
+            // With --minimized (login start) we never build one, so WebView2 costs 0 MB.
             let start_hidden = std::env::args().any(|a| a == "--minimized");
             if start_hidden {
                 WINDOW_VISIBLE.store(false, Ordering::Relaxed);
-            } else if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
+            } else {
+                show_main_window(app.handle());
             }
 
             let language = app.state::<AppState>().settings.lock().unwrap().language.clone();
@@ -552,17 +621,23 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
-            tauri::WindowEvent::CloseRequested { api, .. } => {
-                api.prevent_close();
-                let _ = window.hide();
+            // The window is really gone (X button, or minimize below). Rust threads keep running.
+            tauri::WindowEvent::Destroyed => {
                 publish_visibility(window.app_handle(), false);
-                clean_own_memory();
+                std::thread::spawn(|| {
+                    // give the WebView2 processes a moment to exit, then trim what is left
+                    std::thread::sleep(Duration::from_secs(2));
+                    clean_own_memory();
+                });
             }
             tauri::WindowEvent::Resized(_) => {
-                // Minimizing arrives as a resize; treat a minimized window like a hidden one.
-                let on_screen = window.is_visible().unwrap_or(true)
-                    && !window.is_minimized().unwrap_or(false);
-                publish_visibility(window.app_handle(), on_screen);
+                // Minimizing arrives as a resize: destroy the window instead of keeping it minimized.
+                if window.is_minimized().unwrap_or(false) {
+                    let window = window.clone();
+                    std::thread::spawn(move || {
+                        let _ = window.destroy();
+                    });
+                }
             }
             _ => {}
         })
@@ -585,6 +660,15 @@ pub fn run() {
             install_update,
             icons::get_app_icon
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, event| {
+            // code == None means "the last window closed": stay alive in the tray.
+            // The tray's Quit calls app.exit(0), which carries a code and goes through.
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                if code.is_none() {
+                    api.prevent_exit();
+                }
+            }
+        });
 }

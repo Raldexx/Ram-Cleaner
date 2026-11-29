@@ -67,9 +67,9 @@ installer downloads it if it is missing.
 **Runs quietly in the background**
 
 - Auto clean on a schedule (every N minutes) or whenever RAM usage passes a threshold.
-- Closing the window keeps it running in the system tray. Left-click the tray icon to bring it back.
+- Closing or minimizing the window destroys it completely, but the app keeps running in the system tray. Left-click the tray icon and the window is built again.
 - Optional start with Windows, minimized straight to the tray.
-- While the window is hidden, the interface stops all timers and animations.
+- While the window is closed there is no interface at all, so nothing is drawn, polled or animated, and the WebView2 (Edge) processes are gone.
 
 **See how your RAM behaved**
 
@@ -124,6 +124,21 @@ A clean runs these steps:
 Windows does not throw the trimmed pages away. It parks them on its standby list and gives them back the
 moment an app asks for them, so some memory returns as apps wake up, and an app may stutter for a moment
 while it reloads. That is normal. Cleaning is most useful right before you need a lot of free RAM.
+
+### How the app keeps its own memory small
+
+The interface is drawn by WebView2 (the Edge engine that comes with Windows), which runs as several
+`msedgewebview2.exe` processes. That is where most of this app's memory goes, so it is handled on purpose:
+
+- **Closing or minimizing destroys the window.** The auto-clean, history and update threads live in Rust,
+  so they keep working. Opening the window from the tray builds it again (it opens centered at the
+  default size, and a clean that happened while it was closed shows up on the History page, not as a message).
+- **WebView2 starts in a low-memory mode.** The flags are in `additionalBrowserArgs` in `tauri.conf.json`
+  (one renderer process, GPU work inside the main process, a 32 MB JavaScript heap limit, no background
+  networking). If a page ever crashes because of the heap limit, raise `--max-old-space-size`.
+- **The app trims itself.** Every 20 seconds, and when the window closes, `EmptyWorkingSet` is called on the
+  app and on every process it started, including the WebView2 ones.
+- **Login start with `--minimized` never builds a window**, so WebView2 uses no memory until you open it.
 
 ---
 
@@ -216,7 +231,7 @@ ram-cleaner/
     │   └── icons.rs         Extracts app icons from running processes
     ├── app.manifest         Requests administrator rights
     ├── build.rs             Embeds the manifest
-    └── tauri.conf.json      Window, bundle and NSIS installer settings
+    └── tauri.conf.json      Window settings (the window is built in code, "create": false), WebView2 flags, bundle and NSIS installer
 ```
 
 ---
@@ -252,9 +267,10 @@ tray menu words are in `tray_texts` in `src-tauri/src/lib.rs`.
 Turn off **Start with Windows** in the app first, then remove it from Windows Settings under Apps.
 
 **It uses CPU in the tray.**
-It should not. While the window is hidden, only two small Rust threads run: one wakes every few seconds
-to check the auto-clean rules, and one writes down RAM usage every 10 seconds for the History page. If you see something different, please open an issue with the process name from Task
-Manager.
+It should not. While the window is closed, only a few small Rust threads run: one wakes every few seconds
+to check the auto-clean rules, one writes down RAM usage every 10 seconds for the History page, one trims the
+app's own memory every 20 seconds, and one checks for updates once a day. If you see something different,
+please open an issue with the process name from Task Manager.
 
 ---
 
