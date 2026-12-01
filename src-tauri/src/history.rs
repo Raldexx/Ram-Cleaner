@@ -81,7 +81,13 @@ struct Bucket {
 
 impl Bucket {
     fn new(start: u64, size: u64, s: &Sample) -> Self {
-        Bucket { start, size, p: s.p as f64, u: s.u as f64, n: 1 }
+        Bucket {
+            start,
+            size,
+            p: s.p as f64,
+            u: s.u as f64,
+            n: 1,
+        }
     }
 
     fn finish(self) -> Sample {
@@ -170,8 +176,17 @@ impl History {
         let bucket = (range_secs / points).max(1);
 
         let samples = bucketize(self.samples.iter().filter(|s| s.t >= from), |_| bucket);
-        let cleans = self.cleans.iter().filter(|c| c.t >= from).cloned().collect();
-        HistoryView { now, samples, cleans }
+        let cleans = self
+            .cleans
+            .iter()
+            .filter(|c| c.t >= from)
+            .cloned()
+            .collect();
+        HistoryView {
+            now,
+            samples,
+            cleans,
+        }
     }
 }
 
@@ -188,7 +203,10 @@ impl HistoryState {
             .and_then(|text| serde_json::from_str::<History>(&text).ok())
             .unwrap_or_default();
         history.compact(now_secs());
-        HistoryState { inner: Mutex::new(history), path }
+        HistoryState {
+            inner: Mutex::new(history),
+            path,
+        }
     }
 
     pub fn push_sample(&self, s: Sample) {
@@ -205,7 +223,10 @@ impl HistoryState {
     }
 
     pub fn view(&self, range_secs: u64, max_points: usize) -> HistoryView {
-        self.inner.lock().unwrap().view(now_secs(), range_secs, max_points)
+        self.inner
+            .lock()
+            .unwrap()
+            .view(now_secs(), range_secs, max_points)
     }
 
     pub fn clear(&self) {
@@ -320,7 +341,12 @@ mod tests {
         let mut h = History::default();
         h.push_sample(s(now - KEEP_SECS - 100, 90.0));
         h.push_sample(s(now - 10, 40.0));
-        h.push_clean(CleanEvent { t: now - KEEP_SECS - 5, freed_mb: 1.0, cleaned: 1, auto: false });
+        h.push_clean(CleanEvent {
+            t: now - KEEP_SECS - 5,
+            freed_mb: 1.0,
+            cleaned: 1,
+            auto: false,
+        });
         h.compact(now);
         assert_eq!(h.samples.len(), 1);
         assert!(h.cleans.is_empty());
@@ -343,8 +369,18 @@ mod tests {
         for i in 0..3600u64 {
             h.push_sample(s(now - 3600 + i, 50.0));
         }
-        h.push_clean(CleanEvent { t: now - 100, freed_mb: 200.0, cleaned: 5, auto: true });
-        h.push_clean(CleanEvent { t: now - 90_000, freed_mb: 50.0, cleaned: 2, auto: false });
+        h.push_clean(CleanEvent {
+            t: now - 100,
+            freed_mb: 200.0,
+            cleaned: 5,
+            auto: true,
+        });
+        h.push_clean(CleanEvent {
+            t: now - 90_000,
+            freed_mb: 50.0,
+            cleaned: 2,
+            auto: false,
+        });
 
         let v = h.view(now, 3600, 300);
         assert!(v.samples.len() <= 301, "got {}", v.samples.len());
@@ -357,7 +393,12 @@ mod tests {
     fn caps_the_number_of_cleans() {
         let mut h = History::default();
         for i in 0..(MAX_CLEANS as u64 + 50) {
-            h.push_clean(CleanEvent { t: i, freed_mb: 1.0, cleaned: 1, auto: false });
+            h.push_clean(CleanEvent {
+                t: i,
+                freed_mb: 1.0,
+                cleaned: 1,
+                auto: false,
+            });
         }
         assert_eq!(h.cleans.len(), MAX_CLEANS);
         assert_eq!(h.cleans[0].t, 50); // the oldest ones were dropped
@@ -369,7 +410,11 @@ mod tests {
         let path = dir.join("history.json");
         let state = HistoryState::load(path.clone());
         let now = now_secs();
-        state.push_sample(Sample { t: now - 5, p: 61.5, u: 9.8 });
+        state.push_sample(Sample {
+            t: now - 5,
+            p: 61.5,
+            u: 9.8,
+        });
         state.record_clean(321.0, 7, true);
         state.save();
 

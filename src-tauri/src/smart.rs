@@ -164,8 +164,11 @@ pub fn start_auto_cleaner(app: AppHandle) {
                     let _ = app.emit("auto-clean-blocked", name);
                 }
                 None => {
-                    app.state::<crate::history::HistoryState>()
-                        .record_clean(result.freed_mb, result.cleaned, true);
+                    app.state::<crate::history::HistoryState>().record_clean(
+                        result.freed_mb,
+                        result.cleaned,
+                        true,
+                    );
                     let _ = app.emit("auto-cleaned", result);
                 }
             }

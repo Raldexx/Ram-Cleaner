@@ -14,17 +14,16 @@ use smart::{AppState, Settings};
 
 use windows::core::w;
 use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
 use windows::Win32::System::ProcessStatus::{
     EmptyWorkingSet, EnumProcesses, GetModuleBaseNameA, GetPerformanceInfo, GetProcessMemoryInfo,
     PERFORMANCE_INFORMATION, PROCESS_MEMORY_COUNTERS,
 };
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
-};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::System::Threading::{
-    GetCurrentProcessId, OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA,
-    PROCESS_VM_READ,
+    GetCurrentProcessId, OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA, PROCESS_VM_READ,
 };
 
 /// True while the main window is on screen (not hidden to the tray, not minimized).
@@ -112,7 +111,11 @@ pub(crate) fn read_memory_info() -> MemoryInfo {
     let total_gb = to_gb(total_bytes);
     let available_gb = to_gb(available_bytes);
     let used_gb = to_gb(used_bytes);
-    let percent_used = if total_gb > 0.0 { (used_gb / total_gb) * 100.0 } else { 0.0 };
+    let percent_used = if total_gb > 0.0 {
+        (used_gb / total_gb) * 100.0
+    } else {
+        0.0
+    };
 
     MemoryInfo {
         total_gb,
@@ -311,7 +314,11 @@ fn read_dword(subkey: windows::core::PCWSTR, value: windows::core::PCWSTR) -> Op
             Some(&mut size),
         )
     };
-    if status.0 == 0 { Some(data) } else { None }
+    if status.0 == 0 {
+        Some(data)
+    } else {
+        None
+    }
 }
 
 /// Tells the UI whether the window is on screen, so it can stop polling while in the tray.
@@ -386,7 +393,11 @@ fn get_settings(state: tauri::State<AppState>) -> Settings {
 }
 
 #[tauri::command]
-fn save_settings(mut settings: Settings, state: tauri::State<AppState>, app: tauri::AppHandle) -> Settings {
+fn save_settings(
+    mut settings: Settings,
+    state: tauri::State<AppState>,
+    app: tauri::AppHandle,
+) -> Settings {
     settings.sanitize();
     *state.settings.lock().unwrap() = settings.clone();
     state.save();
@@ -397,7 +408,11 @@ fn save_settings(mut settings: Settings, state: tauri::State<AppState>, app: tau
 // ---------------- RAM history ----------------
 
 #[tauri::command]
-fn get_history(range_secs: u64, max_points: usize, state: tauri::State<HistoryState>) -> HistoryView {
+fn get_history(
+    range_secs: u64,
+    max_points: usize,
+    state: tauri::State<HistoryState>,
+) -> HistoryView {
     state.view(range_secs, max_points)
 }
 
@@ -432,7 +447,9 @@ fn get_app_version(app: tauri::AppHandle) -> String {
     app.package_info().version.to_string()
 }
 
-async fn find_update(app: &tauri::AppHandle) -> Result<Option<tauri_plugin_updater::Update>, String> {
+async fn find_update(
+    app: &tauri::AppHandle,
+) -> Result<Option<tauri_plugin_updater::Update>, String> {
     if !UPDATER_READY.load(Ordering::Relaxed) {
         return Err("updater is not configured".into());
     }
@@ -487,7 +504,12 @@ fn start_update_checker(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(20));
         loop {
-            let enabled = app.state::<AppState>().settings.lock().unwrap().check_updates;
+            let enabled = app
+                .state::<AppState>()
+                .settings
+                .lock()
+                .unwrap()
+                .check_updates;
             if enabled {
                 if let Ok(found) = tauri::async_runtime::block_on(find_update(&app)) {
                     let info = found.map(|u| to_info(&u));
@@ -509,11 +531,22 @@ fn get_accent_color() -> Option<String> {
 
     // AccentColor is stored as 0xAABBGGRR (channels reversed)
     if let Some(v) = read_dword(key, w!("AccentColor")) {
-        return Some(format!("#{:02x}{:02x}{:02x}", v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF));
+        return Some(format!(
+            "#{:02x}{:02x}{:02x}",
+            v & 0xFF,
+            (v >> 8) & 0xFF,
+            (v >> 16) & 0xFF
+        ));
     }
     // Fallback: ColorizationColor, stored as 0xAARRGGBB
-    read_dword(key, w!("ColorizationColor"))
-        .map(|v| format!("#{:02x}{:02x}{:02x}", (v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF))
+    read_dword(key, w!("ColorizationColor")).map(|v| {
+        format!(
+            "#{:02x}{:02x}{:02x}",
+            (v >> 16) & 0xFF,
+            (v >> 8) & 0xFF,
+            v & 0xFF
+        )
+    })
 }
 
 #[tauri::command]
@@ -526,7 +559,11 @@ fn get_autostart(app: tauri::AppHandle) -> bool {
 fn set_autostart(enabled: bool, app: tauri::AppHandle) -> bool {
     use tauri_plugin_autostart::ManagerExt;
     let manager = app.autolaunch();
-    let _ = if enabled { manager.enable() } else { manager.disable() };
+    let _ = if enabled {
+        manager.enable()
+    } else {
+        manager.disable()
+    };
     manager.is_enabled().unwrap_or(false)
 }
 
@@ -584,7 +621,13 @@ pub fn run() {
                 show_main_window(app.handle());
             }
 
-            let language = app.state::<AppState>().settings.lock().unwrap().language.clone();
+            let language = app
+                .state::<AppState>()
+                .settings
+                .lock()
+                .unwrap()
+                .language
+                .clone();
             let (show_text, quit_text) = tray_texts(&language);
             let show_item = MenuItem::with_id(app, "show", show_text, true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", quit_text, true, None::<&str>)?;
