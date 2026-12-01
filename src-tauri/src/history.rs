@@ -1,14 +1,3 @@
-//! RAM history: a small rolling record of memory usage and cleans, saved as history.json.
-//!
-//! Think of it as a notebook with three levels of detail, so it never grows out of control:
-//!   - the last hour is written down every 10 seconds (full detail),
-//!   - the last day is squeezed to one note per minute (an average),
-//!   - the last 7 days are squeezed to one note per 5 minutes.
-//! Anything older than 7 days is torn out of the notebook.
-//!
-//! This file has no Tauri code on purpose: it is plain Rust, so the tests at the bottom
-//! run anywhere with `cargo test`.
-
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -136,7 +125,7 @@ fn bucketize<'a>(
 impl History {
     pub fn push_sample(&mut self, s: Sample) {
         // If the PC clock was moved backwards, notes from the "future" would break the order.
-        while self.samples.last().map_or(false, |last| last.t > s.t) {
+        while self.samples.last().is_some_and(|last| last.t > s.t) {
             self.samples.pop();
         }
         self.samples.push(s);

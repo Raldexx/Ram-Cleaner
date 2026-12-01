@@ -88,12 +88,15 @@ unsafe fn pixels_from_icon_info(info: &ICONINFO) -> Option<IconData> {
     }
 
     let mut bitmap: BITMAP = std::mem::zeroed();
+
     let got = GetObjectW(
         info.hbmColor.into(),
         std::mem::size_of::<BITMAP>() as i32,
         Some(&mut bitmap as *mut BITMAP as *mut c_void),
     );
+
     let (width, height) = (bitmap.bmWidth, bitmap.bmHeight);
+
     if got == 0 || width <= 0 || height <= 0 || width > 256 || height > 256 {
         return None;
     }
@@ -104,13 +107,21 @@ unsafe fn pixels_from_icon_info(info: &ICONINFO) -> Option<IconData> {
     ReleaseDC(None, hdc);
 
     let mut rgba = color?;
+
     // Newer icons carry their own alpha channel. Old ones don't: for those, the
     // separate mask bitmap says which pixels are see-through.
-    let has_alpha = rgba.chunks_exact(4).any(|px| px[3] != 0);
-    for (i, px) in rgba.chunks_exact_mut(4).enumerate() {
+
+    let (pixels, _) = rgba.as_chunks::<4>();
+    let has_alpha = pixels.iter().any(|px| px[3] != 0);
+
+    let (pixels, _) = rgba.as_chunks_mut::<4>();
+
+    for (i, px) in pixels.iter_mut().enumerate() {
         px.swap(0, 2); // BGRA -> RGBA
+
         if !has_alpha {
             let see_through = mask.as_ref().map(|m| m[i * 4] != 0).unwrap_or(false);
+
             px[3] = if see_through { 0 } else { 255 };
         }
     }

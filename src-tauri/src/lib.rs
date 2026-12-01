@@ -95,8 +95,10 @@ pub struct CleanResult {
 }
 
 pub(crate) fn read_memory_info() -> MemoryInfo {
-    let mut perf_info = PERFORMANCE_INFORMATION::default();
-    perf_info.cb = std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32;
+    let mut perf_info = PERFORMANCE_INFORMATION {
+        cb: std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32,
+        ..Default::default()
+    };
 
     unsafe {
         let _ = GetPerformanceInfo(&mut perf_info, perf_info.cb);
@@ -194,8 +196,10 @@ fn clean_own_memory() {
     let mut all: Vec<(u32, u32)> = Vec::new();
     unsafe {
         if let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
-            let mut entry = PROCESSENTRY32W::default();
-            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut entry = PROCESSENTRY32W {
+                dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
             if Process32FirstW(snapshot, &mut entry).is_ok() {
                 loop {
                     all.push((entry.th32ProcessID, entry.th32ParentProcessID));
@@ -432,7 +436,7 @@ fn start_history_sampler(app: tauri::AppHandle) {
             state.push_sample(history::sample_now(info.percent_used, info.used_gb));
 
             ticks += 1;
-            if ticks % SAVE_EVERY_SAMPLES == 0 {
+            if ticks.is_multiple_of(SAVE_EVERY_SAMPLES) {
                 state.save();
             }
             std::thread::sleep(SAMPLE_EVERY);
